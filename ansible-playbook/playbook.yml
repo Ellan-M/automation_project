@@ -1,0 +1,280 @@
+
+- name: Automated Server Provisioning with Ansible
+  hosts: webservers
+  become: yes
+  gather_facts: yes
+
+  vars:
+    deploy_user: deploy
+    deploy_user_password: "{{ 'SecurePassword123!' | password_hash('sha512') }}"
+    firewall_allowed_ports:
+      - ssh
+      - 'Nginx Full'
+    fail2ban_bantime: 3600
+    fail2ban_findtime: 600
+    fail2ban_maxretry: 5
+    website_title: "Ansible Automated Deployment"
+    log_file: "/var/log/ansible-deployment.log"
+
+  handlers:
+    - name: restart nginx
+      systemd:
+        name: nginx
+        state: restarted
+
+    - name: restart fail2ban
+      systemd:
+        name: fail2ban
+        state: restarted
+
+    - name: reload ufw
+      ufw:
+        state: reloaded
+
+  tasks:
+    - name: Log playbook start
+      shell: echo "[$(date)] Playbook execution started" >> {{ log_file }}
+      changed_when: false
+
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+      register: apt_update
+      retries: 3
+      delay: 5
+      until: apt_update is success
+
+    - name: Upgrade all packages
+      apt:
+        upgrade: dist
+        autoremove: yes
+      register: apt_upgrade
+      ignore_errors: yes
+
+    - name: Log package updates
+      shell: echo "[$(date)] Packages updated and upgraded" >> {{ log_file }}
+      when: apt_upgrade is success
+      changed_when: false
+
+    - name: Install required packages
+      apt:
+        name:
+          - nginx
+          - git
+          - ufw
+          - fail2ban
+          - python3-pip
+          - curl
+          - wget
+          - vim
+        state: present
+        update_cache: yes
+      register: package_install
+      retries: 3
+      delay: 5
+      until: package_install is success
+
+    - name: Ensure nginx is started and enabled
+      systemd:
+        name: nginx
+        state: started
+        enabled: yes
+
+    - name: Create deployment user
+      user:
+        name: "{{ deploy_user }}"
+        password: "{{ deploy_user_password }}"
+        shell: /bin/bash
+        groups: sudo
+        append: yes
+        create_home: yes
+        state: present
+
+    - name: Create .ssh directory for deploy user
+      file:
+        path: "/home/{{ deploy_user }}/.ssh"
+        state: directory
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: '0700'
+
+    - name: Create authorized_keys file for deploy user
+      file:
+        path: "/home/{{ deploy_user }}/.ssh/authorized_keys"
+        state: touch
+        owner: "{{ deploy_user }}"
+        group: "{{ deploy_user }}"
+        mode: '0600'
+
+    - name: Add SSH key for deploy user (if you have a public key)
+      authorized_key:
+        user: "{{ deploy_user }}"
+        state: present
+        key: "{{ lookup('file', lookup('env','HOME') + '/.ssh/id_rsa.pub') }}"
+      ignore_errors: yes
+
+    - name: Log user creation
+      shell: echo "[$(date)] User {{ deploy_user }} created successfully" >> {{ log_file }}
+      changed_when: false
+
+    - name: Configure UFW defaults
+      ufw:
+        direction: "{{ item.direction }}"
+        policy: "{{ item.policy }}"
+      loop:
+        - { direction: 'incoming', policy: 'deny' }
+        - { direction: 'outgoing', policy: 'allow' }
+
+    - name: Configure UFW rules
+      ufw:
+        rule: allow
+        name: "{{ item }}"
+      loop: "{{ firewall_allowed_ports }}"
+      notify: reload ufw
+
+    - name: Enable UFW
+      ufw:
+        state: enabled
+        logging: 'on'
+
+    - name: Log firewall configuration
+      shell: echo "[$(date)] UFW firewall configured and enabled" >> {{ log_file }}
+      changed_when: false
+
+    - name: Create fail2ban local configuration
+      copy:
+        dest: /etc/fail2ban/jail.local
+        content: |
+          [DEFAULT]
+          bantime = {{ fail2ban_bantime }}
+          findtime = {{ fail2ban_findtime }}
+          maxretry = {{ fail2ban_maxretry }}
+          destemail = admin@localhost
+          sendername = Fail2Ban
+          action = %(action_mwl)s
+
+          [sshd]
+          enabled = true
+          port = ssh
+          logpath = /var/log/auth.log
+          maxretry = 3
+
+          [nginx-http-auth]
+          enabled = true
+          port = http,https
+          logpath = /var/log/nginx/error.log
+        owner: root
+        group: root
+        mode: '0644'
+      notify: restart fail2ban
+
+    - name: Ensure fail2ban is started and enabled
+      systemd:
+        name: fail2ban
+        state: started
+        enabled: yes
+
+    - name: Log fail2ban configuration
+      shell: echo "[$(date)] Fail2ban configured and started" >> {{ log_file }}
+      changed_when: false
+
+    - name: Deploy static website
+      copy:
+        dest: /var/www/html/index.html
+        content: |
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+              <meta charset="UTF-8">
+              <meta name="viewport" content="width=device-width, initial-scale=1.0">
+              <title>{{ website_title }}</title>
+              <style>
+                  * { margin: 0; padding: 0; box-sizing: border-box; }
+                  body {
+                      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+                      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                      min-height: 100vh;
+                      display: flex;
+                      justify-content: center;
+                      align-items: center;
+                      color: white;
+                  }
+                  .container {
+                      text-align: center;
+                      padding: 40px;
+                      background: rgba(255, 255, 255, 0.1);
+                      backdrop-filter: blur(10px);
+                      border-radius: 20px;
+                      box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.37);
+                      border: 1px solid rgba(255, 255, 255, 0.18);
+                      max-width: 800px;
+                  }
+                  h1 { font-size: 3em; margin-bottom: 20px; animation: fadeIn 1s; }
+                  p { font-size: 1.2em; margin: 10px 0; }
+                  .status { color: #4ade80; font-weight: bold; font-size: 1.5em; }
+                  .info {
+                      background: rgba(255, 255, 255, 0.2);
+                      padding: 20px;
+                      border-radius: 10px;
+                      margin-top: 30px;
+                      text-align: left;
+                  }
+                  .info p { margin: 8px 0; }
+                  @keyframes fadeIn {
+                      from { opacity: 0; transform: translateY(-20px); }
+                      to { opacity: 1; transform: translateY(0); }
+                  }
+              </style>
+          </head>
+          <body>
+              <div class="container">
+                  <h1> {{ website_title }}</h1>
+                  <p class="status">✓ Deployment Successful!</p>
+                  <div class="info">
+                      <p><strong> Hostname:</strong> {{ ansible_hostname }}</p>
+                      <p><strong> IP Address:</strong> {{ ansible_default_ipv4.address }}</p>
+                      <p><strong> OS:</strong> {{ ansible_distribution }} {{ ansible_distribution_version }}</p>
+                      <p><strong> Deployed:</strong> {{ ansible_date_time.iso8601 }}</p>
+                      <p><strong> Services:</strong> Nginx, Git, UFW, Fail2ban</p>
+                      <p><strong> Automation:</strong> Ansible Playbook</p>
+                      <p><strong> Deploy User:</strong> {{ deploy_user }}</p>
+                  </div>
+              </div>
+          </body>
+          </html>
+        owner: www-data
+        group: www-data
+        mode: '0644'
+      notify: restart nginx
+
+    - name: Log website deployment
+      shell: echo "[$(date)] Static website deployed successfully" >> {{ log_file }}
+      changed_when: false
+
+    - name: Verify nginx is serving the website
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}"
+        status_code: 200
+      register: website_check
+      retries: 3
+      delay: 5
+      until: website_check is success
+
+    - name: Display deployment summary
+      debug:
+        msg:
+          - "========================================="
+          - "   Deployment Completed Successfully!"
+          - "========================================="
+          - "Server: {{ ansible_hostname }}"
+          - "IP: {{ ansible_default_ipv4.address }}"
+          - "Website: http://{{ ansible_default_ipv4.address }}"
+          - "User created: {{ deploy_user }}"
+          - "Firewall: Active"
+          - "Fail2ban: Running"
+          - "========================================="
+
+    - name: Log playbook completion
+      shell: echo "[$(date)] Playbook execution completed successfully" >> {{ log_file }}
+      changed_when: false

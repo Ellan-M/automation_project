@@ -1,0 +1,42 @@
+# Ansible
+*.retry
+ansible-execution.log
+*.pyc
+__pycache__/
+.ansible/
+
+# SSH Keys - NEVER COMMIT PRIVATE KEYS!
+*.pem
+*.key
+id_rsa
+id_rsa.pub
+ansible-lab-key.pem
+
+# Logs
+*.log
+logs/
+
+# OS files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# IDE
+.vscode/
+.idea/
+*.code-workspace
+
+# Temporary files
+*.tmp
+*.bak
+.cache/
+
+# AWS
+.aws/
+credentials
+
+# Environment
+.env
+.envrc
